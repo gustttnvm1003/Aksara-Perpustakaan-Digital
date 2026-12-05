@@ -46,4 +46,4 @@ Lihat `.env.example` dan `server/.env.example` (sudah digabung dengan login OTP,
 |-------|--------|----------|
 | Anggota | aditya@aksara.id | Aksara123 |
 | Pustakawan | pustakawan@aksara.id | Aksara123 |
-| Admin | admin@aksara.id | Aksara123 |
+| Admin | grayraven1006@gmail.com | Aksara123 |

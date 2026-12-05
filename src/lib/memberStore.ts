@@ -175,14 +175,14 @@ export const DEFAULT_ACCOUNTS: MemberRecord[] = [
     joinedAt: daysAgoIso(180),
   },
   {
-    identifier: ['admin@aksara.id', 'admin'],
+    identifier: ['grayraven1006@gmail.com', 'admin'],
     password: 'Aksara123',
     username: 'admin',
     user: {
-      name: 'Budi Santoso',
-      email: 'admin@aksara.id',
+      name: 'Arya Bayu',
+      email: 'grayraven1006@gmail.com',
       role: 'admin',
-      initials: 'BS',
+      initials: 'AB',
     },
     status: 'aktif',
     joinedAt: daysAgoIso(240),
@@ -235,13 +235,49 @@ function normalizeStored(raw: Partial<MemberRecord>): MemberRecord | null {
   }
 }
 
+const LEGACY_ADMIN_EMAIL = 'admin@aksara.id'
+const CURRENT_ADMIN_EMAIL = 'grayraven1006@gmail.com'
+
 export function loadRegisteredOverrides(): MemberRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw) as Array<Partial<MemberRecord>>
     if (!Array.isArray(parsed)) return []
-    return parsed.map(normalizeStored).filter((m): m is MemberRecord => m !== null)
+    const normalized = parsed
+      .map(normalizeStored)
+      .filter((m): m is MemberRecord => m !== null)
+
+    // Migrasi otomatis cache lokal akun admin lama (admin@aksara.id -> grayraven1006@gmail.com)
+    const hasLegacy = normalized.some((m) => m.user.email.toLowerCase() === LEGACY_ADMIN_EMAIL)
+    if (!hasLegacy) return normalized
+
+    const hasNewAdmin = normalized.some((m) => m.user.email.toLowerCase() === CURRENT_ADMIN_EMAIL)
+    const migrated: MemberRecord[] = []
+    for (const item of normalized) {
+      if (item.user.email.toLowerCase() === LEGACY_ADMIN_EMAIL) {
+        if (hasNewAdmin) continue
+        const nextIds = Array.from(
+          new Set(
+            item.identifier
+              .map((id) => (id.toLowerCase() === LEGACY_ADMIN_EMAIL ? CURRENT_ADMIN_EMAIL : id))
+              .concat([CURRENT_ADMIN_EMAIL, 'admin']),
+          ),
+        )
+        migrated.push({
+          ...item,
+          identifier: nextIds,
+          user: {
+            ...item.user,
+            email: CURRENT_ADMIN_EMAIL,
+          },
+        })
+      } else {
+        migrated.push(item)
+      }
+    }
+    saveRegisteredOverrides(migrated)
+    return migrated
   } catch {
     return []
   }

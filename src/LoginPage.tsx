@@ -284,7 +284,14 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     try {
       const remembered = localStorage.getItem('aksara_remember')
       if (remembered) {
-        setIdentifier(remembered)
+        const nextRemembered =
+          remembered.trim().toLowerCase() === 'admin@aksara.id'
+            ? 'grayraven1006@gmail.com'
+            : remembered
+        if (nextRemembered !== remembered) {
+          localStorage.setItem('aksara_remember', nextRemembered)
+        }
+        setIdentifier(nextRemembered)
         setRemember(true)
       }
     } catch {

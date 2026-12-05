@@ -567,7 +567,14 @@ export default function App() {
       const raw = sessionStorage.getItem('aksara_session')
       if (!raw) return null
       const parsed = JSON.parse(raw) as LoginUser
-      if (parsed?.name && parsed?.email && parsed?.role && parsed?.initials) return parsed
+      if (parsed?.name && parsed?.email && parsed?.role && parsed?.initials) {
+        if (parsed.email.toLowerCase() === 'admin@aksara.id') {
+          const migrated = { ...parsed, email: 'grayraven1006@gmail.com' }
+          sessionStorage.setItem('aksara_session', JSON.stringify(migrated))
+          return migrated
+        }
+        return parsed
+      }
     } catch {
       /* ignore */
     }
@@ -1979,7 +1986,7 @@ export default function App() {
                     </p>
                     <ul>
                       <li>pustakawan@aksara.id / Aksara123</li>
-                      <li>admin@aksara.id / Aksara123</li>
+                      <li>grayraven1006@gmail.com / Aksara123</li>
                       <li>Tombol <strong>Tambah buku</strong> muncul di area katalog</li>
                     </ul>
                   </article>
