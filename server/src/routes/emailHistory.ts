@@ -1,8 +1,10 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import type { EmailStatus, EmailType } from '@prisma/client'
 import { prisma } from '../lib/prisma.js'
 import { requireAuth } from '../middleware/auth.js'
+
+type EmailType = 'referral' | 'reset_password' | 'verification' | 'other'
+type EmailStatus = 'pending' | 'sent' | 'failed'
 
 const router = Router()
 

@@ -1,4 +1,16 @@
 import { useState, useEffect, FormEvent, ChangeEvent } from 'react'
+import {
+  findAccountByIdentifier,
+  hashPasswordLocal,
+  makeInitials,
+  recordUserLoginToSupabase,
+  syncMembersFromSupabase,
+  updateMemberAccount,
+  upsertMemberAccountAsync,
+  verifyPasswordLocal,
+  type MemberRecord,
+} from './lib/memberStore'
+import { logSystemEmail } from './lib/emailLogStore'
 
 /* Ikon sederhana agar konsisten dengan App.tsx */
 function Icon({ name, size = 20 }: { name: string; size?: number }) {
@@ -76,6 +88,11 @@ export type LoginUser = {
   initials: string
   /** Data URL foto profil (opsional) */
   avatar?: string
+  phone?: string
+  department?: string
+  bio?: string
+  nim?: string
+  username?: string
 }
 
 type LoginPageProps = {
@@ -84,50 +101,7 @@ type LoginPageProps = {
 
 type AuthView = 'login' | 'register' | 'forgot'
 
-type StoredAccount = {
-  identifier: string[]
-  password: string
-  user: LoginUser
-  status: 'aktif' | 'nonaktif' | 'diblokir'
-}
-
-const STORAGE_KEY = 'aksara_registered_accounts'
-
-const DEMO_ACCOUNTS: StoredAccount[] = [
-  {
-    identifier: ['aditya@aksara.id', '23115001', 'aditya'],
-    password: 'Aksara123',
-    user: {
-      name: 'Aditya Pratama',
-      email: 'aditya@aksara.id',
-      role: 'anggota',
-      initials: 'AP',
-    },
-    status: 'aktif',
-  },
-  {
-    identifier: ['pustakawan@aksara.id', 'pustakawan'],
-    password: 'Aksara123',
-    user: {
-      name: 'Sari Wulandari',
-      email: 'pustakawan@aksara.id',
-      role: 'pustakawan',
-      initials: 'SW',
-    },
-    status: 'aktif',
-  },
-  {
-    identifier: ['admin@aksara.id', 'admin'],
-    password: 'Aksara123',
-    user: {
-      name: 'Budi Santoso',
-      email: 'admin@aksara.id',
-      role: 'admin',
-      initials: 'BS',
-    },
-    status: 'aktif',
-  },
-]
+type StoredAccount = MemberRecord
 
 function sanitize(value: string): string {
   return value.replace(/[<>"'`]/g, '').trim()
@@ -143,53 +117,72 @@ function isValidIdentifier(value: string): boolean {
   return /^(?:\d{6,}|[a-zA-Z][a-zA-Z0-9._]{2,})$/.test(value)
 }
 
-function makeInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return '?'
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
-}
-
-function loadRegistered(): StoredAccount[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as StoredAccount[]
-    return Array.isArray(parsed) ? parsed : []
-  } catch {
-    return []
-  }
-}
-
-function saveRegistered(list: StoredAccount[]) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
-  } catch {
-    /* abaikan */
-  }
-}
-
-function allAccounts(): StoredAccount[] {
-  // Akun terdaftar / override password didahulukan dari akun demo
-  return [...loadRegistered(), ...DEMO_ACCOUNTS]
-}
-
 function findAccount(id: string): StoredAccount | undefined {
-  const key = id.toLowerCase()
-  // Cari dulu di registered (termasuk override password demo), lalu demo
-  const registered = loadRegistered()
-  const fromReg = registered.find((a) => a.identifier.some((x) => x.toLowerCase() === key))
-  if (fromReg) return fromReg
-  return DEMO_ACCOUNTS.find((a) => a.identifier.some((x) => x.toLowerCase() === key))
+  return findAccountByIdentifier(id)
 }
 
 function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** OTP 6 digit (demo; produksi dikirim via email/SMS) */
+/** OTP 6 digit */
 function generateOtp(): string {
   return String(Math.floor(100000 + Math.random() * 900000))
+}
+
+const IS_LOCAL_HOST =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+
+const ENV_API_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+// Di web yang sudah di-publish (bukan localhost), gunakan relative path '/api/otp/send' (Vercel Function)
+// dan abaikan VITE_API_URL jika masih menunjuk ke localhost.
+const API_BASE = IS_LOCAL_HOST
+  ? ENV_API_URL || 'http://localhost:4000'
+  : ENV_API_URL && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(ENV_API_URL)
+    ? ENV_API_URL
+    : ''
+
+/**
+ * Mengirim email OTP resmi lewat backend SMTP Gmail (aksaraperpus@gmail.com).
+ */
+async function dispatchOtpEmail(params: {
+  email: string
+  name: string
+  code: string
+  purpose: 'login' | 'register' | 'reset_password'
+}): Promise<{ delivered: boolean; sender?: string; error?: string }> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 12000)
+  try {
+    const res = await fetch(`${API_BASE}/api/otp/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      signal: controller.signal,
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      sent?: boolean
+      sender?: string
+      error?: string
+    }
+    if (res.ok && data.ok && data.sent) {
+      return { delivered: true, sender: data.sender || 'aksaraperpus@gmail.com' }
+    }
+    return {
+      delivered: false,
+      error: data.error || 'Gagal mengirim email kode OTP. Silakan coba lagi.',
+    }
+  } catch {
+    return {
+      delivered: false,
+      error:
+        'Tidak dapat terhubung ke layanan pengirim email OTP (pastikan server backend berjalan di port 4000).',
+    }
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 /** Panel branding kiri — dipakai semua tampilan auth */
@@ -287,6 +280,7 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
   const [fpFoundEmail, setFpFoundEmail] = useState('')
 
   useEffect(() => {
+    void syncMembersFromSupabase()
     try {
       const remembered = localStorage.getItem('aksara_remember')
       if (remembered) {
@@ -362,9 +356,14 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     setStep('verifying')
     await wait(400)
 
-    const account = findAccount(cleanId)
+    let account = findAccount(cleanId)
+    if (!account) {
+      await syncMembersFromSupabase()
+      account = findAccount(cleanId)
+    }
 
-    if (!account || account.password !== password) {
+    const passwordOk = account ? await verifyPasswordLocal(password, account.password) : false
+    if (!account || !passwordOk) {
       const nextFail = failCount + 1
       setFailCount(nextFail)
       const remaining = Math.max(0, 5 - nextFail)
@@ -400,8 +399,28 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
       return
     }
 
-    // Password benar → minta OTP
+    // Password benar → kirim kode OTP resmi via Gmail (aksaraperpus@gmail.com)
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email: account.user.email,
+      name: account.user.name,
+      code: otp,
+      purpose: 'login',
+    })
+    setLoading(false)
+    setStep('idle')
+    if (!delivery.delivered) {
+      setErrors({ form: delivery.error || 'Gagal mengirim kode OTP ke email.' })
+      void logSystemEmail({
+        recipientEmail: account.user.email,
+        subject: 'Kode OTP Login Aksara',
+        body: `Gagal mengirim OTP login ke ${account.user.email}.`,
+        type: 'otp',
+        status: 'failed',
+        errorMessage: delivery.error || 'SMTP unavailable',
+      })
+      return
+    }
     setLoginOtpExpected(otp)
     setPendingUser(account.user)
     setLoginPhase('otp')
@@ -409,11 +428,16 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     setOtpAttempts(0)
     setOtpCooldown(60)
     setFailCount(0)
-    setLoading(false)
-    setStep('idle')
     setSuccessMsg(
-      `Kode OTP telah dikirim ke email terdaftar. (Demo: gunakan kode ${otp})`,
+      `Kode verifikasi OTP resmi telah dikirim dari ${delivery.sender} ke ${account.user.email}. Silakan periksa kotak masuk atau folder Spam Anda.`,
     )
+    void logSystemEmail({
+      recipientEmail: account.user.email,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Kode Verifikasi Login (OTP)',
+      body: `Kode OTP login resmi dikirim dari ${delivery.sender} ke ${account.user.email} untuk ${account.user.name}. Kode: ${otp}`,
+      type: 'otp',
+      status: 'sent',
+    })
   }
 
   async function handleVerifyLoginOtp(e: FormEvent) {
@@ -457,21 +481,44 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
         /* abaikan */
       }
     }
-    setSuccessMsg(`Login berhasil. Selamat datang, ${pendingUser.name}!`)
+    const hydrated = await recordUserLoginToSupabase(
+      pendingUser,
+      sanitize(identifier) || pendingUser.email,
+    )
+    setSuccessMsg(`Login berhasil. Selamat datang, ${hydrated.user.name}!`)
     setStep('done')
-    await wait(600)
-    onSuccess(pendingUser)
+    await wait(500)
+    onSuccess(hydrated.user)
   }
 
-  function resendLoginOtp() {
+  async function resendLoginOtp() {
     if (otpCooldown > 0 || !pendingUser) return
+    setErrors({})
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email: pendingUser.email,
+      name: pendingUser.name,
+      code: otp,
+      purpose: 'login',
+    })
+    if (!delivery.delivered) {
+      setErrors({ form: delivery.error || 'Gagal mengirim ulang kode OTP.' })
+      return
+    }
     setLoginOtpExpected(otp)
     setLoginOtp('')
     setOtpAttempts(0)
     setOtpCooldown(60)
-    setErrors({})
-    setSuccessMsg(`Kode OTP baru dikirim. (Demo: ${otp})`)
+    setSuccessMsg(
+      `Kode verifikasi OTP baru telah dikirim dari ${delivery.sender} ke ${pendingUser.email}. Periksa kotak masuk atau folder Spam Anda.`,
+    )
+    void logSystemEmail({
+      recipientEmail: pendingUser.email,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Kode Verifikasi Login (OTP)',
+      body: `Pengiriman ulang kode OTP login dari ${delivery.sender} ke ${pendingUser.email}. Kode: ${otp}`,
+      type: 'otp',
+      status: 'sent',
+    })
   }
 
   // ── REGISTER ─────────────────────────────────────────────
@@ -521,9 +568,12 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     const identifiers = [email, username]
     if (nim) identifiers.push(nim)
 
+    const hashedPassword = await hashPasswordLocal(regPassword)
     const account: StoredAccount = {
       identifier: identifiers,
-      password: regPassword,
+      password: hashedPassword,
+      username,
+      nim: nim || undefined,
       user: {
         name,
         email,
@@ -531,18 +581,44 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
         initials: makeInitials(name),
       },
       status: 'aktif',
+      joinedAt: new Date().toISOString(),
     }
 
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email,
+      name,
+      code: otp,
+      purpose: 'register',
+    })
+    setRegLoading(false)
+    if (!delivery.delivered) {
+      setRegErrors({ form: delivery.error || 'Gagal mengirim kode OTP verifikasi ke email.' })
+      void logSystemEmail({
+        recipientEmail: email,
+        subject: 'Kode OTP Verifikasi Pendaftaran Aksara',
+        body: `Gagal mengirim OTP verifikasi pendaftaran ke ${email}.`,
+        type: 'otp',
+        status: 'failed',
+        errorMessage: delivery.error || 'SMTP unavailable',
+      })
+      return
+    }
     setPendingReg(account)
     setRegOtpExpected(otp)
     setRegPhase('otp')
     setRegOtp('')
     setOtpCooldown(60)
-    setRegLoading(false)
     setRegSuccess(
-      `Kode OTP verifikasi telah dikirim ke ${email}. (Demo: gunakan kode ${otp})`,
+      `Kode verifikasi OTP resmi telah dikirim dari ${delivery.sender} ke ${email}. Silakan periksa kotak masuk atau folder Spam Anda.`,
     )
+    void logSystemEmail({
+      recipientEmail: email,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Verifikasi Pendaftaran Akun',
+      body: `Kode verifikasi pendaftaran resmi dikirim dari ${delivery.sender} untuk ${name} (${email}). Kode: ${otp}`,
+      type: 'otp',
+      status: 'sent',
+    })
   }
 
   async function handleVerifyRegOtp(e: FormEvent) {
@@ -564,9 +640,14 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
       setRegLoading(false)
       return
     }
-    const list = loadRegistered()
-    list.push(pendingReg)
-    saveRegistered(list)
+    await upsertMemberAccountAsync(pendingReg)
+    void logSystemEmail({
+      recipientEmail: pendingReg.user.email,
+      subject: 'Selamat datang di Aksara — Verifikasi Akun Berhasil',
+      body: `Halo ${pendingReg.user.name}, pendaftaran akun ${pendingReg.user.role} di Perpustakaan Digital Aksara telah berhasil diverifikasi.`,
+      type: 'verification',
+      status: 'sent',
+    })
     setRegLoading(false)
     setRegSuccess('Akun berhasil diverifikasi dan dibuat! Silakan masuk.')
     await wait(900)
@@ -576,14 +657,33 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     setSuccessMsg('Pendaftaran berhasil. Silakan masuk.')
   }
 
-  function resendRegOtp() {
+  async function resendRegOtp() {
     if (otpCooldown > 0 || !pendingReg) return
+    setRegErrors({})
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email: pendingReg.user.email,
+      name: pendingReg.user.name,
+      code: otp,
+      purpose: 'register',
+    })
+    if (!delivery.delivered) {
+      setRegErrors({ form: delivery.error || 'Gagal mengirim ulang kode OTP verifikasi.' })
+      return
+    }
     setRegOtpExpected(otp)
     setRegOtp('')
     setOtpCooldown(60)
-    setRegErrors({})
-    setRegSuccess(`Kode OTP baru dikirim ke ${pendingReg.user.email}. (Demo: ${otp})`)
+    setRegSuccess(
+      `Kode verifikasi OTP baru telah dikirim dari ${delivery.sender} ke ${pendingReg.user.email}. Periksa kotak masuk atau folder Spam Anda.`,
+    )
+    void logSystemEmail({
+      recipientEmail: pendingReg.user.email,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Verifikasi Pendaftaran Akun',
+      body: `Pengiriman ulang kode OTP verifikasi dari ${delivery.sender} ke ${pendingReg.user.email}. Kode: ${otp}`,
+      type: 'otp',
+      status: 'sent',
+    })
   }
 
   // ── FORGOT PASSWORD ──────────────────────────────────────
@@ -616,13 +716,38 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
 
     setFpFoundEmail(account.user.email)
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email: account.user.email,
+      name: account.user.name,
+      code: otp,
+      purpose: 'reset_password',
+    })
+    if (!delivery.delivered) {
+      setFpErrors({ form: delivery.error || 'Gagal mengirim kode OTP reset password ke email.' })
+      void logSystemEmail({
+        recipientEmail: account.user.email,
+        subject: 'Permintaan Reset Password Aksara',
+        body: `Gagal mengirim OTP reset password ke ${account.user.email}.`,
+        type: 'reset_password',
+        status: 'failed',
+        errorMessage: delivery.error || 'SMTP unavailable',
+      })
+      return
+    }
     setFpOtpExpected(otp)
     setFpOtp('')
     setFpStep('otp')
     setOtpCooldown(60)
     setFpSuccess(
-      `Kode OTP dikirim ke ${account.user.email}. (Demo: ${otp}). Masukkan kode untuk lanjut reset password.`,
+      `Kode verifikasi OTP reset password telah dikirim dari ${delivery.sender} ke ${account.user.email}. Silakan periksa kotak masuk atau folder Spam Anda.`,
     )
+    void logSystemEmail({
+      recipientEmail: account.user.email,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Kode Reset Kata Sandi (OTP)',
+      body: `Kode OTP reset password resmi dikirim dari ${delivery.sender} ke ${account.user.email}. Kode: ${otp}`,
+      type: 'reset_password',
+      status: 'sent',
+    })
   }
 
   async function handleVerifyFpOtp(e: FormEvent) {
@@ -644,14 +769,34 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     setFpSuccess('OTP benar. Silakan buat password baru.')
   }
 
-  function resendFpOtp() {
+  async function resendFpOtp() {
     if (otpCooldown > 0 || !fpFoundEmail) return
+    setFpErrors({})
+    const account = findAccount(fpFoundEmail)
     const otp = generateOtp()
+    const delivery = await dispatchOtpEmail({
+      email: fpFoundEmail,
+      name: account?.user.name || fpFoundEmail.split('@')[0],
+      code: otp,
+      purpose: 'reset_password',
+    })
+    if (!delivery.delivered) {
+      setFpErrors({ form: delivery.error || 'Gagal mengirim ulang kode OTP reset password.' })
+      return
+    }
     setFpOtpExpected(otp)
     setFpOtp('')
     setOtpCooldown(60)
-    setFpErrors({})
-    setFpSuccess(`Kode OTP baru dikirim. (Demo: ${otp})`)
+    setFpSuccess(
+      `Kode verifikasi OTP baru telah dikirim dari ${delivery.sender} ke ${fpFoundEmail}. Silakan periksa kotak masuk atau folder Spam Anda.`,
+    )
+    void logSystemEmail({
+      recipientEmail: fpFoundEmail,
+      subject: '[Aksara Perpustakaan Digital] Pemberitahuan Resmi: Kode Reset Kata Sandi (OTP)',
+      body: `Pengiriman ulang kode OTP reset password dari ${delivery.sender} ke ${fpFoundEmail}. Kode: ${otp}`,
+      type: 'reset_password',
+      status: 'sent',
+    })
   }
 
   async function handleForgotReset(e: FormEvent) {
@@ -669,33 +814,15 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
     setFpLoading(true)
     await wait(700)
 
-    const key = fpFoundEmail.toLowerCase()
-    const registered = loadRegistered()
-    const idx = registered.findIndex((a) =>
-      a.identifier.some((id) => id.toLowerCase() === key),
-    )
-
-    if (idx >= 0) {
-      registered[idx] = { ...registered[idx], password: fpNewPassword }
-      saveRegistered(registered)
-    } else {
-      // Overlay password untuk akun demo (disimpan terpisah)
-      const demo = DEMO_ACCOUNTS.find((a) =>
-        a.identifier.some((id) => id.toLowerCase() === key),
-      )
-      if (demo) {
-        const overlay: StoredAccount = {
-          ...demo,
-          password: fpNewPassword,
-        }
-        // Simpan sebagai override: cari & ganti di registered dengan identifier email demo
-        const filtered = registered.filter(
-          (a) => !a.identifier.some((id) => id.toLowerCase() === key),
-        )
-        filtered.push(overlay)
-        saveRegistered(filtered)
-      }
-    }
+    const hashedNew = await hashPasswordLocal(fpNewPassword)
+    updateMemberAccount(fpFoundEmail, { password: hashedNew })
+    void logSystemEmail({
+      recipientEmail: fpFoundEmail,
+      subject: 'Konfirmasi Perubahan Password Aksara',
+      body: `Password untuk akun ${fpFoundEmail} berhasil diperbarui.`,
+      type: 'reset_password',
+      status: 'sent',
+    })
 
     setFpLoading(false)
     setFpStep('done')
@@ -740,164 +867,164 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
               )}
 
               {loginPhase === 'credentials' && (
-              <form className="login-form" onSubmit={handleLogin} noValidate>
-                <div className="field">
-                  <label htmlFor="identifier">Email / NIM / Username</label>
-                  <div className={`field-control ${errors.identifier ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="user" size={18} />
-                    </span>
-                    <input
-                      id="identifier"
-                      type="text"
-                      autoComplete="username"
-                      placeholder="contoh: aditya@aksara.id"
-                      value={identifier}
-                      onChange={(e: ChangeEvent<HTMLInputElement>) => {
-                        setIdentifier(e.target.value)
-                        if (errors.identifier)
-                          setErrors((p) => ({ ...p, identifier: '', form: '' }))
-                      }}
-                      disabled={loading}
-                      aria-invalid={Boolean(errors.identifier)}
-                    />
-                  </div>
-                  {errors.identifier && <p className="field-error">{errors.identifier}</p>}
-                </div>
-
-                <div className="field">
-                  <div className="field-label-row">
-                    <label htmlFor="password">Password</label>
-                    <button
-                      type="button"
-                      className="link-muted link-btn"
-                      onClick={() => {
-                        setFpEmail(identifier)
-                        goTo('forgot')
-                      }}
-                    >
-                      Lupa password?
-                    </button>
-                  </div>
-                  <div className={`field-control ${errors.password ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="lock" size={18} />
-                    </span>
-                    <input
-                      id="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      placeholder="Minimal 8 karakter"
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value)
-                        if (errors.password) setErrors((p) => ({ ...p, password: '', form: '' }))
-                      }}
-                      disabled={loading}
-                    />
-                    <button
-                      type="button"
-                      className="toggle-password"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                      disabled={loading}
-                    >
-                      <Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} />
-                    </button>
-                  </div>
-                  {errors.password && <p className="field-error">{errors.password}</p>}
-                </div>
-
-                <div className="field">
-                  <label htmlFor="role">Peran</label>
-                  <div className="field-control select-control">
-                    <select
-                      id="role"
-                      value={role}
-                      onChange={(e) =>
-                        setRole(e.target.value as 'auto' | 'anggota' | 'pustakawan' | 'admin')
-                      }
-                      disabled={loading}
-                    >
-                      <option value="auto">Deteksi otomatis dari akun</option>
-                      <option value="anggota">Anggota</option>
-                      <option value="pustakawan">Pustakawan</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                  </div>
-                </div>
-
-                <label className="remember">
-                  <input
-                    type="checkbox"
-                    checked={remember}
-                    onChange={(e) => setRemember(e.target.checked)}
-                    disabled={loading}
-                  />
-                  <span>Ingat saya di perangkat ini</span>
-                </label>
-
-                <button type="submit" className="login-submit" disabled={loading}>
-                  {loading ? (
-                    <>
-                      <span className="spin">
-                        <Icon name="spinner" size={18} />
+                <form className="login-form" onSubmit={handleLogin} noValidate>
+                  <div className="field">
+                    <label htmlFor="identifier">Email / NIM / Username</label>
+                    <div className={`field-control ${errors.identifier ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="user" size={18} />
                       </span>
-                      {step === 'sending' ? 'Mengirim data…' : 'Memverifikasi…'}
-                    </>
-                  ) : (
-                    'Lanjut'
-                  )}
-                </button>
-              </form>
+                      <input
+                        id="identifier"
+                        type="text"
+                        autoComplete="username"
+                        placeholder="contoh: aditya@aksara.id"
+                        value={identifier}
+                        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                          setIdentifier(e.target.value)
+                          if (errors.identifier)
+                            setErrors((p) => ({ ...p, identifier: '', form: '' }))
+                        }}
+                        disabled={loading}
+                        aria-invalid={Boolean(errors.identifier)}
+                      />
+                    </div>
+                    {errors.identifier && <p className="field-error">{errors.identifier}</p>}
+                  </div>
+
+                  <div className="field">
+                    <div className="field-label-row">
+                      <label htmlFor="password">Password</label>
+                      <button
+                        type="button"
+                        className="link-muted link-btn"
+                        onClick={() => {
+                          setFpEmail(identifier)
+                          goTo('forgot')
+                        }}
+                      >
+                        Lupa password?
+                      </button>
+                    </div>
+                    <div className={`field-control ${errors.password ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="lock" size={18} />
+                      </span>
+                      <input
+                        id="password"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        placeholder="Minimal 8 karakter"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value)
+                          if (errors.password) setErrors((p) => ({ ...p, password: '', form: '' }))
+                        }}
+                        disabled={loading}
+                      />
+                      <button
+                        type="button"
+                        className="toggle-password"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                        disabled={loading}
+                      >
+                        <Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} />
+                      </button>
+                    </div>
+                    {errors.password && <p className="field-error">{errors.password}</p>}
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="role">Peran</label>
+                    <div className="field-control select-control">
+                      <select
+                        id="role"
+                        value={role}
+                        onChange={(e) =>
+                          setRole(e.target.value as 'auto' | 'anggota' | 'pustakawan' | 'admin')
+                        }
+                        disabled={loading}
+                      >
+                        <option value="auto">Deteksi otomatis dari akun</option>
+                        <option value="anggota">Anggota</option>
+                        <option value="pustakawan">Pustakawan</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="remember">
+                    <input
+                      type="checkbox"
+                      checked={remember}
+                      onChange={(e) => setRemember(e.target.checked)}
+                      disabled={loading}
+                    />
+                    <span>Ingat saya di perangkat ini</span>
+                  </label>
+
+                  <button type="submit" className="login-submit" disabled={loading}>
+                    {loading ? (
+                      <>
+                        <span className="spin">
+                          <Icon name="spinner" size={18} />
+                        </span>
+                        {step === 'sending' ? 'Mengirim data…' : 'Memverifikasi…'}
+                      </>
+                    ) : (
+                      'Lanjut'
+                    )}
+                  </button>
+                </form>
               )}
 
               {loginPhase === 'otp' && (
-              <form className="login-form" onSubmit={handleVerifyLoginOtp} noValidate>
-                <div className="field">
-                  <label htmlFor="login-otp">Kode OTP</label>
-                  <div className={`field-control otp-control ${errors.form && !successMsg ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="lock" size={18} />
-                    </span>
-                    <input
-                      id="login-otp"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      placeholder="6 digit"
-                      maxLength={6}
-                      value={loginOtp}
-                      onChange={(e) => {
-                        setLoginOtp(e.target.value.replace(/\D/g, '').slice(0, 6))
-                        setErrors((p) => ({ ...p, form: '' }))
-                      }}
-                      disabled={loading}
-                      className="otp-input"
-                    />
+                <form className="login-form" onSubmit={handleVerifyLoginOtp} noValidate>
+                  <div className="field">
+                    <label htmlFor="login-otp">Kode OTP</label>
+                    <div className={`field-control otp-control ${errors.form && !successMsg ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="lock" size={18} />
+                      </span>
+                      <input
+                        id="login-otp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        placeholder="6 digit"
+                        maxLength={6}
+                        value={loginOtp}
+                        onChange={(e) => {
+                          setLoginOtp(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          setErrors((p) => ({ ...p, form: '' }))
+                        }}
+                        disabled={loading}
+                        className="otp-input"
+                      />
+                    </div>
                   </div>
-                </div>
-                <button type="submit" className="login-submit" disabled={loading}>
-                  {loading ? 'Memverifikasi…' : 'Verifikasi & masuk'}
-                </button>
-                <div className="otp-actions">
-                  <button type="button" className="link-btn primary-link" onClick={resendLoginOtp} disabled={otpCooldown > 0}>
-                    {otpCooldown > 0 ? `Kirim ulang (${otpCooldown}s)` : 'Kirim ulang OTP'}
+                  <button type="submit" className="login-submit" disabled={loading}>
+                    {loading ? 'Memverifikasi…' : 'Verifikasi & masuk'}
                   </button>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => {
-                      setLoginPhase('credentials')
-                      setSuccessMsg('')
-                      setErrors({})
-                      setPendingUser(null)
-                    }}
-                  >
-                    Kembali ke form login
-                  </button>
-                </div>
-              </form>
+                  <div className="otp-actions">
+                    <button type="button" className="link-btn primary-link" onClick={resendLoginOtp} disabled={otpCooldown > 0}>
+                      {otpCooldown > 0 ? `Kirim ulang (${otpCooldown}s)` : 'Kirim ulang OTP'}
+                    </button>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        setLoginPhase('credentials')
+                        setSuccessMsg('')
+                        setErrors({})
+                        setPendingUser(null)
+                      }}
+                    >
+                      Kembali ke form login
+                    </button>
+                  </div>
+                </form>
               )}
 
               <p className="login-footer-text">
@@ -918,8 +1045,12 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
               </button>
 
               <div className="login-card-head">
-                <h2>Daftar akun baru</h2>
-                <p>Buat akun anggota atau pustakawan untuk mulai memakai Aksara.</p>
+                <h2>{regPhase === 'otp' ? 'Verifikasi Email Pendaftaran' : 'Daftar akun baru'}</h2>
+                <p>
+                  {regPhase === 'otp'
+                    ? 'Masukkan kode OTP 6 digit yang telah dikirim secara resmi dari aksaraperpus@gmail.com ke email Anda.'
+                    : 'Buat akun anggota atau pustakawan untuk mulai memakai Aksara.'}
+                </p>
               </div>
 
               {regSuccess && (
@@ -936,200 +1067,200 @@ export default function LoginPage({ onSuccess }: LoginPageProps) {
               )}
 
               {regPhase === 'form' && (
-              <form className="login-form" onSubmit={handleRegister} noValidate>
-                <div className="field">
-                  <label htmlFor="reg-name">Nama lengkap</label>
-                  <div className={`field-control ${regErrors.name ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="user" size={18} />
-                    </span>
-                    <input
-                      id="reg-name"
-                      type="text"
-                      autoComplete="name"
-                      placeholder="Contoh: Siti Aminah"
-                      value={regName}
-                      onChange={(e) => setRegName(e.target.value)}
-                      disabled={regLoading}
-                    />
-                  </div>
-                  {regErrors.name && <p className="field-error">{regErrors.name}</p>}
-                </div>
-
-                <div className="field">
-                  <label htmlFor="reg-email">Email</label>
-                  <div className={`field-control ${regErrors.email ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="mail" size={18} />
-                    </span>
-                    <input
-                      id="reg-email"
-                      type="email"
-                      autoComplete="email"
-                      placeholder="nama@email.com"
-                      value={regEmail}
-                      onChange={(e) => setRegEmail(e.target.value)}
-                      disabled={regLoading}
-                    />
-                  </div>
-                  {regErrors.email && <p className="field-error">{regErrors.email}</p>}
-                </div>
-
-                <div className="field-row">
+                <form className="login-form" onSubmit={handleRegister} noValidate>
                   <div className="field">
-                    <label htmlFor="reg-username">Username</label>
-                    <div className={`field-control ${regErrors.username ? 'has-error' : ''}`}>
-                      <input
-                        id="reg-username"
-                        type="text"
-                        autoComplete="username"
-                        placeholder="siti.aminah"
-                        value={regUsername}
-                        onChange={(e) => setRegUsername(e.target.value)}
-                        disabled={regLoading}
-                      />
-                    </div>
-                    {regErrors.username && <p className="field-error">{regErrors.username}</p>}
-                  </div>
-                  <div className="field">
-                    <label htmlFor="reg-nim">
-                      NIM <span className="optional">(opsional)</span>
-                    </label>
-                    <div className={`field-control ${regErrors.nim ? 'has-error' : ''}`}>
-                      <input
-                        id="reg-nim"
-                        type="text"
-                        inputMode="numeric"
-                        placeholder="23115001"
-                        value={regNim}
-                        onChange={(e) => setRegNim(e.target.value)}
-                        disabled={regLoading}
-                      />
-                    </div>
-                    {regErrors.nim && <p className="field-error">{regErrors.nim}</p>}
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="reg-role">Daftar sebagai</label>
-                  <div className="field-control select-control">
-                    <select
-                      id="reg-role"
-                      value={regRole}
-                      onChange={(e) => setRegRole(e.target.value as 'anggota' | 'pustakawan')}
-                      disabled={regLoading}
-                    >
-                      <option value="anggota">Anggota</option>
-                      <option value="pustakawan">Pustakawan</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="reg-password">Password</label>
-                  <div className={`field-control ${regErrors.password ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="lock" size={18} />
-                    </span>
-                    <input
-                      id="reg-password"
-                      type={showRegPw ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      placeholder="Minimal 8 karakter"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      disabled={regLoading}
-                    />
-                    <button
-                      type="button"
-                      className="toggle-password"
-                      onClick={() => setShowRegPw((v) => !v)}
-                      aria-label="Tampilkan password"
-                      disabled={regLoading}
-                    >
-                      <Icon name={showRegPw ? 'eyeOff' : 'eye'} size={18} />
-                    </button>
-                  </div>
-                  {regErrors.password && <p className="field-error">{regErrors.password}</p>}
-                </div>
-
-                <div className="field">
-                  <label htmlFor="reg-confirm">Konfirmasi password</label>
-                  <div className={`field-control ${regErrors.confirm ? 'has-error' : ''}`}>
-                    <span className="field-icon">
-                      <Icon name="lock" size={18} />
-                    </span>
-                    <input
-                      id="reg-confirm"
-                      type={showRegConfirm ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      placeholder="Ulangi password"
-                      value={regConfirm}
-                      onChange={(e) => setRegConfirm(e.target.value)}
-                      disabled={regLoading}
-                    />
-                    <button
-                      type="button"
-                      className="toggle-password"
-                      onClick={() => setShowRegConfirm((v) => !v)}
-                      aria-label="Tampilkan konfirmasi"
-                      disabled={regLoading}
-                    >
-                      <Icon name={showRegConfirm ? 'eyeOff' : 'eye'} size={18} />
-                    </button>
-                  </div>
-                  {regErrors.confirm && <p className="field-error">{regErrors.confirm}</p>}
-                </div>
-
-                <button type="submit" className="login-submit" disabled={regLoading}>
-                  {regLoading ? (
-                    <>
-                      <span className="spin">
-                        <Icon name="spinner" size={18} />
+                    <label htmlFor="reg-name">Nama lengkap</label>
+                    <div className={`field-control ${regErrors.name ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="user" size={18} />
                       </span>
-                      Menyimpan akun…
-                    </>
-                  ) : (
-                    'Lanjut'
-                  )}
-                </button>
-              </form>
+                      <input
+                        id="reg-name"
+                        type="text"
+                        autoComplete="name"
+                        placeholder="Contoh: Siti Aminah"
+                        value={regName}
+                        onChange={(e) => setRegName(e.target.value)}
+                        disabled={regLoading}
+                      />
+                    </div>
+                    {regErrors.name && <p className="field-error">{regErrors.name}</p>}
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="reg-email">Email</label>
+                    <div className={`field-control ${regErrors.email ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="mail" size={18} />
+                      </span>
+                      <input
+                        id="reg-email"
+                        type="email"
+                        autoComplete="email"
+                        placeholder="nama@email.com"
+                        value={regEmail}
+                        onChange={(e) => setRegEmail(e.target.value)}
+                        disabled={regLoading}
+                      />
+                    </div>
+                    {regErrors.email && <p className="field-error">{regErrors.email}</p>}
+                  </div>
+
+                  <div className="field-row">
+                    <div className="field">
+                      <label htmlFor="reg-username">Username</label>
+                      <div className={`field-control ${regErrors.username ? 'has-error' : ''}`}>
+                        <input
+                          id="reg-username"
+                          type="text"
+                          autoComplete="username"
+                          placeholder="siti.aminah"
+                          value={regUsername}
+                          onChange={(e) => setRegUsername(e.target.value)}
+                          disabled={regLoading}
+                        />
+                      </div>
+                      {regErrors.username && <p className="field-error">{regErrors.username}</p>}
+                    </div>
+                    <div className="field">
+                      <label htmlFor="reg-nim">
+                        NIM <span className="optional">(opsional)</span>
+                      </label>
+                      <div className={`field-control ${regErrors.nim ? 'has-error' : ''}`}>
+                        <input
+                          id="reg-nim"
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="23115001"
+                          value={regNim}
+                          onChange={(e) => setRegNim(e.target.value)}
+                          disabled={regLoading}
+                        />
+                      </div>
+                      {regErrors.nim && <p className="field-error">{regErrors.nim}</p>}
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="reg-role">Daftar sebagai</label>
+                    <div className="field-control select-control">
+                      <select
+                        id="reg-role"
+                        value={regRole}
+                        onChange={(e) => setRegRole(e.target.value as 'anggota' | 'pustakawan')}
+                        disabled={regLoading}
+                      >
+                        <option value="anggota">Anggota</option>
+                        <option value="pustakawan">Pustakawan</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="reg-password">Password</label>
+                    <div className={`field-control ${regErrors.password ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="lock" size={18} />
+                      </span>
+                      <input
+                        id="reg-password"
+                        type={showRegPw ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="Minimal 8 karakter"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        disabled={regLoading}
+                      />
+                      <button
+                        type="button"
+                        className="toggle-password"
+                        onClick={() => setShowRegPw((v) => !v)}
+                        aria-label="Tampilkan password"
+                        disabled={regLoading}
+                      >
+                        <Icon name={showRegPw ? 'eyeOff' : 'eye'} size={18} />
+                      </button>
+                    </div>
+                    {regErrors.password && <p className="field-error">{regErrors.password}</p>}
+                  </div>
+
+                  <div className="field">
+                    <label htmlFor="reg-confirm">Konfirmasi password</label>
+                    <div className={`field-control ${regErrors.confirm ? 'has-error' : ''}`}>
+                      <span className="field-icon">
+                        <Icon name="lock" size={18} />
+                      </span>
+                      <input
+                        id="reg-confirm"
+                        type={showRegConfirm ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="Ulangi password"
+                        value={regConfirm}
+                        onChange={(e) => setRegConfirm(e.target.value)}
+                        disabled={regLoading}
+                      />
+                      <button
+                        type="button"
+                        className="toggle-password"
+                        onClick={() => setShowRegConfirm((v) => !v)}
+                        aria-label="Tampilkan konfirmasi"
+                        disabled={regLoading}
+                      >
+                        <Icon name={showRegConfirm ? 'eyeOff' : 'eye'} size={18} />
+                      </button>
+                    </div>
+                    {regErrors.confirm && <p className="field-error">{regErrors.confirm}</p>}
+                  </div>
+
+                  <button type="submit" className="login-submit" disabled={regLoading}>
+                    {regLoading ? (
+                      <>
+                        <span className="spin">
+                          <Icon name="spinner" size={18} />
+                        </span>
+                        Mengirim kode OTP…
+                      </>
+                    ) : (
+                      'Lanjut'
+                    )}
+                  </button>
+                </form>
               )}
 
               {regPhase === 'otp' && (
-              <form className="login-form" onSubmit={handleVerifyRegOtp} noValidate>
-                <div className="field">
-                  <label htmlFor="reg-otp">Kode OTP verifikasi</label>
-                  <div className="field-control otp-control">
-                    <span className="field-icon">
-                      <Icon name="lock" size={18} />
-                    </span>
-                    <input
-                      id="reg-otp"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      placeholder="6 digit"
-                      maxLength={6}
-                      value={regOtp}
-                      onChange={(e) => setRegOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      disabled={regLoading}
-                      className="otp-input"
-                    />
+                <form className="login-form" onSubmit={handleVerifyRegOtp} noValidate>
+                  <div className="field">
+                    <label htmlFor="reg-otp">Kode OTP verifikasi</label>
+                    <div className="field-control otp-control">
+                      <span className="field-icon">
+                        <Icon name="lock" size={18} />
+                      </span>
+                      <input
+                        id="reg-otp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        placeholder="6 digit"
+                        maxLength={6}
+                        value={regOtp}
+                        onChange={(e) => setRegOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        disabled={regLoading}
+                        className="otp-input"
+                      />
+                    </div>
                   </div>
-                </div>
-                <button type="submit" className="login-submit" disabled={regLoading}>
-                  {regLoading ? 'Memverifikasi…' : 'Verifikasi & buat akun'}
-                </button>
-                <div className="otp-actions">
-                  <button type="button" className="link-btn primary-link" onClick={resendRegOtp} disabled={otpCooldown > 0}>
-                    {otpCooldown > 0 ? `Kirim ulang (${otpCooldown}s)` : 'Kirim ulang OTP'}
+                  <button type="submit" className="login-submit" disabled={regLoading}>
+                    {regLoading ? 'Memverifikasi…' : 'Verifikasi & buat akun'}
                   </button>
-                  <button type="button" className="link-btn" onClick={() => { setRegPhase('form'); setRegSuccess(''); }}>
-                    Kembali ke formulir
-                  </button>
-                </div>
-              </form>
+                  <div className="otp-actions">
+                    <button type="button" className="link-btn primary-link" onClick={resendRegOtp} disabled={otpCooldown > 0}>
+                      {otpCooldown > 0 ? `Kirim ulang (${otpCooldown}s)` : 'Kirim ulang OTP'}
+                    </button>
+                    <button type="button" className="link-btn" onClick={() => { setRegPhase('form'); setRegSuccess(''); }}>
+                      Kembali ke formulir
+                    </button>
+                  </div>
+                </form>
               )}
 
               <p className="login-footer-text">

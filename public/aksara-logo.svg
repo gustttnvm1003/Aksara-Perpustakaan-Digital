@@ -1,0 +1,50 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="aksaraBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#2c6b51" />
+      <stop offset="100%" stop-color="#1d4a37" />
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#aksaraBg)" />
+  <circle cx="256" cy="256" r="218" stroke="#c29559" stroke-opacity="0.22" stroke-width="3" />
+  <!-- Ikon Buku Terbuka Aksara -->
+  <g transform="translate(152, 114) scale(8.6667)">
+    <path
+      d="M12 5c-4-3-9-2-9-2v16s5-1 9 2c4-3 9-2 9-2V3s-5-1-9 2Z"
+      fill="none"
+      stroke="#f8f6f0"
+      stroke-width="1.65"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M12 5v16"
+      stroke="#c29559"
+      stroke-width="1.65"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+  <!-- Wordmark aksara. -->
+  <text
+    x="256"
+    y="376"
+    text-anchor="middle"
+    font-family="'DM Sans', 'Segoe UI', Arial, sans-serif"
+    font-size="74"
+    font-weight="700"
+    letter-spacing="-2.5"
+    fill="#ffffff"
+  >aksara<tspan fill="#c29559">.</tspan></text>
+  <text
+    x="256"
+    y="412"
+    text-anchor="middle"
+    font-family="'DM Sans', 'Segoe UI', Arial, sans-serif"
+    font-size="16"
+    font-weight="600"
+    letter-spacing="3.5"
+    fill="#e6dfd1"
+    opacity="0.85"
+  >PERPUSTAKAAN DIGITAL</text>
+</svg>

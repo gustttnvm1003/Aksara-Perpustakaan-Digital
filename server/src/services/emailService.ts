@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer'
-import type { EmailType } from '@prisma/client'
 import { prisma } from '../lib/prisma.js'
+
+type EmailType = 'referral' | 'reset_password' | 'verification' | 'other'
 
 export type SendEmailInput = {
   to: string

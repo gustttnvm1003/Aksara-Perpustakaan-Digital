@@ -1,35 +1,41 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type EmailLogItem } from '../lib/api'
+import { fetchEmailLogs, type EmailLogRecord } from '../lib/emailLogStore'
+import { exportToCsv } from '../lib/exportUtils'
 
 type Props = { isAdmin: boolean }
 
+function typeLabel(t: string): string {
+  if (t === 'otp') return 'OTP Login'
+  if (t === 'referral') return 'Referral'
+  if (t === 'reset_password') return 'Reset Password'
+  if (t === 'verification') return 'Verifikasi'
+  return 'Notifikasi'
+}
+
 export default function EmailHistoryPage({ isAdmin }: Props) {
-  const [items, setItems] = useState<EmailLogItem[]>([])
+  const [items, setItems] = useState<EmailLogRecord[]>([])
+  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [totalPages, setTotalPages] = useState(1)
+  const [source, setSource] = useState<'supabase' | 'local'>('supabase')
   const [type, setType] = useState('')
   const [status, setStatus] = useState('')
   const [q, setQ] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [detail, setDetail] = useState<EmailLogItem | null>(null)
+  const [detail, setDetail] = useState<EmailLogRecord | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const params = new URLSearchParams({ page: String(page), limit: '10' })
-      if (type) params.set('type', type)
-      if (status) params.set('status', status)
-      if (q.trim()) params.set('q', q.trim())
-      const data = await api<{
-        items: EmailLogItem[]
-        pagination: { totalPages: number }
-      }>(`/api/email-history?${params}`)
+      const data = await fetchEmailLogs({ page, limit: 10, type, status, q })
       setItems(data.items)
-      setTotalPages(data.pagination.totalPages)
+      setTotal(data.total)
+      setTotalPages(data.totalPages)
+      setSource(data.source)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Gagal memuat riwayat')
+      setError(e instanceof Error ? e.message : 'Gagal memuat riwayat email')
       setItems([])
     } finally {
       setLoading(false)
@@ -40,31 +46,54 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
     void load()
   }, [load])
 
-  async function openDetail(id: string) {
-    try {
-      const data = await api<{ item: EmailLogItem }>(`/api/email-history/${id}`)
-      setDetail(data.item)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Gagal memuat detail')
-    }
+  async function handleExportCsv() {
+    const all = await fetchEmailLogs({ page: 1, limit: 50, type, status, q })
+    const headers = ['Penerima', 'Subjek', 'Tipe', 'Status', 'Waktu Kirim', 'Isi Log', 'Error']
+    const rows = all.items.map((r) => [
+      r.recipientEmail,
+      r.subject,
+      typeLabel(r.type),
+      r.status,
+      new Date(r.createdAt).toLocaleString('id-ID'),
+      r.body,
+      r.errorMessage || '',
+    ])
+    const stamp = new Date().toISOString().slice(0, 10)
+    exportToCsv(`aksara-riwayat-email-${stamp}.csv`, headers, rows)
   }
 
   return (
     <section className="page-panel">
       <div className="page-panel-head">
-        <div className="eyebrow">SISTEM</div>
+        <div className="eyebrow">PANEL ADMIN · AUDIT SISTEM</div>
         <h1>Riwayat Email</h1>
         <p>
           {isAdmin
-            ? 'Semua email yang dikirim sistem (permanen di database).'
-            : 'Riwayat email yang terkait akunmu.'}
+            ? 'Catatan seluruh email otomatis sistem (OTP, verifikasi, reset password, referral, dan notifikasi sirkulasi) yang tersimpan di tabel Supabase public.email_logs.'
+            : 'Riwayat email akun.'}
         </p>
+      </div>
+
+      <div className="subtab-row">
+        <span className={`pill ${source === 'supabase' ? 'status-sent' : ''}`}>
+          {source === 'supabase'
+            ? `Terhubung ke Supabase · ${total} log email`
+            : `Mode Lokal · ${total} log email`}
+        </span>
+        <div className="quick-loan-actions">
+          <button type="button" className="btn-ghost compact-btn" onClick={() => void load()}>
+            Muat Ulang
+          </button>
+          <button type="button" className="primary-button compact-btn" onClick={() => void handleExportCsv()}>
+            Ekspor CSV
+          </button>
+        </div>
       </div>
 
       <div className="filter-bar">
         <input
           type="search"
-          placeholder="Cari email atau subjek…"
+          placeholder="Cari email penerima, subjek, atau isi log…"
           value={q}
           onChange={(e) => {
             setPage(1)
@@ -79,10 +108,11 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
           }}
         >
           <option value="">Semua tipe</option>
-          <option value="referral">Referral</option>
-          <option value="reset_password">Reset password</option>
+          <option value="otp">OTP Login</option>
           <option value="verification">Verifikasi</option>
-          <option value="other">Lainnya</option>
+          <option value="reset_password">Reset password</option>
+          <option value="referral">Referral</option>
+          <option value="other">Notifikasi lainnya</option>
         </select>
         <select
           value={status}
@@ -92,8 +122,8 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
           }}
         >
           <option value="">Semua status</option>
-          <option value="pending">Pending</option>
           <option value="sent">Terkirim</option>
+          <option value="pending">Pending</option>
           <option value="failed">Gagal</option>
         </select>
       </div>
@@ -105,9 +135,9 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
       )}
 
       {loading ? (
-        <p className="empty">Memuat riwayat…</p>
+        <p className="empty">Memuat riwayat email dari Supabase…</p>
       ) : items.length === 0 ? (
-        <div className="empty">Belum ada riwayat email.</div>
+        <div className="empty">Belum ada riwayat email yang sesuai filter.</div>
       ) : (
         <div className="table-wrap">
           <table className="data-table">
@@ -124,17 +154,23 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
             <tbody>
               {items.map((row) => (
                 <tr key={row.id}>
-                  <td>{row.recipientEmail}</td>
+                  <td>
+                    <strong>{row.recipientEmail}</strong>
+                  </td>
                   <td>{row.subject}</td>
                   <td>
-                    <span className="pill">{row.type}</span>
+                    <span className="pill">{typeLabel(row.type)}</span>
                   </td>
                   <td>
                     <span className={`pill status-${row.status}`}>{row.status}</span>
                   </td>
                   <td>{new Date(row.createdAt).toLocaleString('id-ID')}</td>
                   <td>
-                    <button type="button" className="link-btn primary-link" onClick={() => openDetail(row.id)}>
+                    <button
+                      type="button"
+                      className="link-btn primary-link"
+                      onClick={() => setDetail(row)}
+                    >
                       Detail
                     </button>
                   </td>
@@ -163,10 +199,10 @@ export default function EmailHistoryPage({ isAdmin }: Props) {
             <button type="button" className="modal-close" onClick={() => setDetail(null)}>
               ×
             </button>
-            <span className="eyebrow">DETAIL EMAIL</span>
+            <span className="eyebrow">DETAIL LOG EMAIL</span>
             <h2>{detail.subject}</h2>
             <p className="modal-sub">
-              Ke: {detail.recipientEmail} · {detail.type} · {detail.status}
+              Ke: {detail.recipientEmail} · {typeLabel(detail.type)} · {detail.status}
             </p>
             <div className="synopsis-block">
               <h4>Isi (log)</h4>

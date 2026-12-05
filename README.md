@@ -3,10 +3,15 @@
 Website perpustakaan digital (React + Vite) + backend API (Express + Prisma + Supabase/PostgreSQL).
 
 ## Struktur
-- `src/` — frontend (login, katalog, mobile UI, riwayat email, referral)
-- `server/` — API email, referral, reset password
-- `.env` — konfigurasi frontend
-- `server/.env` — konfigurasi backend + Supabase + SMTP + OTP
+- `src/` — frontend (login, katalog, pinjaman & riwayat buku, daftar member admin, riwayat email, referral)
+- `supabase/schema.sql` — skema tabel PostgreSQL + RLS + data awal siap pakai untuk Supabase SQL Editor
+- `server/` — API Express + Prisma (`members`, `loans`, `email-history`, `referral`, `auth`)
+- `.env.example` & `server/.env.example` — template variabel lingkungan frontend & backend
+
+## Setup Database Supabase (Cepat)
+1. Buka proyek di **Supabase Dashboard** → menu **SQL Editor** → **New Query**.
+2. Salin isi file `supabase/schema.sql` lalu klik **Run** (otomatis membuat tabel `members`, `books`, `book_loans`, `saved_books`, RLS policy, dan data contoh).
+3. Salin `.env.example` menjadi `.env`, lalu isi `VITE_SUPABASE_URL` dan `VITE_SUPABASE_ANON_KEY` dari **Project Settings → API**.
 
 ## Setup cepat
 
