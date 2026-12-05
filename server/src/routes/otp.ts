@@ -1,6 +1,3 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { Router } from 'express'
 import { z } from 'zod'
 import rateLimit from 'express-rate-limit'
@@ -9,20 +6,8 @@ import { otpEmailHtml } from '../templates/emailHtml.js'
 
 const router = Router()
 
-const __filename = fileURLToPath(import.meta.url)
-const __dirname = path.dirname(__filename)
-const LOGO_CANDIDATES = [
-  path.resolve(__dirname, '../../../public/aksara-logo-otp.png'),
-  path.resolve(__dirname, '../../public/aksara-logo-otp.png'),
-  path.resolve(process.cwd(), '../public/aksara-logo-otp.png'),
-]
-
-function findLogoPath(): string | null {
-  for (const p of LOGO_CANDIDATES) {
-    if (fs.existsSync(p)) return p
-  }
-  return null
-}
+const DEFAULT_PUBLIC_LOGO_URL =
+  'https://aksara-perpustakaan-digital.vercel.app/aksara-logo-email.png'
 
 const otpLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
@@ -86,7 +71,9 @@ router.post('/send', otpLimiter, async (req, res) => {
     minute: '2-digit',
   })} WIB`
 
-  const logoPath = findLogoPath()
+  // Gunakan URL publik HTTPS (tanpa attachment) agar Gmail mobile menampilkan logo inline langsung di header, tidak terpisah sebagai lampiran.
+  const logoUrl = (process.env.EMAIL_LOGO_URL || '').trim() || DEFAULT_PUBLIC_LOGO_URL
+
   const html = otpEmailHtml({
     name: displayName,
     email,
@@ -95,7 +82,7 @@ router.post('/send', otpLimiter, async (req, res) => {
     expiresMin: 10,
     senderEmail: smtpUser,
     requestTimeWib,
-    hasInlineLogo: Boolean(logoPath),
+    logoUrl,
   })
 
   const plainText = [
@@ -137,15 +124,6 @@ router.post('/send', otpLimiter, async (req, res) => {
       subject,
       html,
       text: plainText,
-      attachments: logoPath
-        ? [
-            {
-              filename: 'aksara-logo.png',
-              path: logoPath,
-              cid: 'aksara-logo',
-            },
-          ]
-        : undefined,
     })
 
     return res.json({
