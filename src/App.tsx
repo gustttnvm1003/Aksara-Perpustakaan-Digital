@@ -29,6 +29,12 @@ import {
   type BookLoanItem,
 } from './lib/loanStore'
 import {
+  createBookViaApi,
+  deleteBookViaApi,
+  fetchBooksFromApi,
+  updateBookViaApi,
+} from './lib/bookApi'
+import {
   deleteBookFromSupabase,
   fetchBooksFromSupabase,
   fetchSavedBooksFromSupabase,
@@ -216,6 +222,7 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
 }
 
 type Book = {
+  id?: string
   title: string
   author: string
   category: string
@@ -488,7 +495,14 @@ function normalizeBook(raw: Record<string, unknown>): Book | null {
       : typeof raw.ebook_content === 'string' && raw.ebook_content
         ? raw.ebook_content
         : undefined
+  const rawId =
+    typeof raw.id === 'string' && raw.id
+      ? raw.id
+      : typeof raw._id === 'string' && raw._id
+        ? raw._id
+        : undefined
   return {
+    id: rawId,
     title: raw.title,
     author: typeof raw.author === 'string' ? raw.author : 'Tidak diketahui',
     category: typeof raw.category === 'string' ? raw.category : 'Fiksi',
@@ -740,20 +754,21 @@ export default function App() {
     })
   }, [activeUserEmail])
 
-  // Sinkronisasi awal ke Supabase bila VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY tersedia
+  // Sinkronisasi awal katalog dari Express + MongoDB (/api/books), dengan fallback ke Supabase / lokal
   useEffect(() => {
-    if (!isSupabaseConfigured()) return
     void (async () => {
-      const [remoteBooks, remoteLoans, remoteMembers, remoteReviews, remoteReservations] =
+      const [mongoBooks, remoteBooks, remoteLoans, remoteMembers, remoteReviews, remoteReservations] =
         await Promise.all([
-          fetchBooksFromSupabase(),
-          syncLoansFromSupabase(),
-          syncMembersFromSupabase(),
-          syncReviewsFromSupabase(),
-          syncReservationsFromSupabase(),
+          fetchBooksFromApi(),
+          isSupabaseConfigured() ? fetchBooksFromSupabase() : Promise.resolve(null),
+          isSupabaseConfigured() ? syncLoansFromSupabase() : Promise.resolve(null),
+          isSupabaseConfigured() ? syncMembersFromSupabase() : Promise.resolve(null),
+          isSupabaseConfigured() ? syncReviewsFromSupabase() : Promise.resolve(null),
+          isSupabaseConfigured() ? syncReservationsFromSupabase() : Promise.resolve(null),
         ])
-      if (remoteBooks && remoteBooks.length > 0) {
-        const normalized = remoteBooks
+      const primaryBooks = mongoBooks && mongoBooks.length > 0 ? mongoBooks : remoteBooks
+      if (primaryBooks && primaryBooks.length > 0) {
+        const normalized = primaryBooks
           .map((b) => normalizeBook(b as unknown as Record<string, unknown>))
           .filter((b): b is Book => b !== null)
         if (normalized.length > 0) setCatalog(normalized)
@@ -1140,11 +1155,13 @@ export default function App() {
       .map((w) => w.toUpperCase())
       .join('\n')
 
-    const existingColor = isEditing
-      ? catalog.find((b) => b.title === editingOriginalTitle)?.color || 'sea'
-      : COVER_COLORS[catalog.length % COVER_COLORS.length]
+    const existingBook = isEditing
+      ? catalog.find((b) => b.title === editingOriginalTitle)
+      : undefined
+    const existingColor = existingBook?.color || COVER_COLORS[catalog.length % COVER_COLORS.length]
 
     const bookObj: Book = {
+      id: existingBook?.id,
       title,
       author,
       category: newCategory,
@@ -1177,10 +1194,25 @@ export default function App() {
     }
 
     if (isEditing && editingOriginalTitle) {
+      const targetKey = existingBook?.id || editingOriginalTitle
       setCatalog((prev) => prev.map((b) => (b.title === editingOriginalTitle ? bookObj : b)))
+      void updateBookViaApi(targetKey, bookObj).then((savedBook) => {
+        if (savedBook?.id) {
+          setCatalog((prev) =>
+            prev.map((b) => (b.title === bookObj.title ? { ...b, id: savedBook.id } : b)),
+          )
+        }
+      })
       void updateBookInSupabase(editingOriginalTitle, sbPayload)
     } else {
       setCatalog((prev) => [...prev, bookObj])
+      void createBookViaApi(bookObj).then((savedBook) => {
+        if (savedBook?.id) {
+          setCatalog((prev) =>
+            prev.map((b) => (b.title === bookObj.title ? { ...b, id: savedBook.id } : b)),
+          )
+        }
+      })
       void upsertBookToSupabase(sbPayload)
       setActive('Jelajahi Buku')
       setCategory('Semua buku')
@@ -1193,6 +1225,7 @@ export default function App() {
   function handleConfirmDeleteBook(book: Book) {
     setCatalog((prev) => prev.filter((b) => b.title !== book.title))
     setSaved((prev) => prev.filter((t) => t !== book.title))
+    void deleteBookViaApi(book.id || book.title)
     void deleteBookFromSupabase(book.title)
     if (selected?.title === book.title) setSelected(null)
     setDeleteConfirmBook(null)

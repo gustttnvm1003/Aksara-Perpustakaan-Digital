@@ -3,6 +3,8 @@ import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
 import otpRoutes from './routes/otp.js'
+import booksRoutes from './routes/books.js'
+import { connectMongo, isMongoConfigured, isMongoConnected } from './config/mongo.js'
 
 const app = express()
 const port = Number(process.env.PORT || 4000)
@@ -15,18 +17,24 @@ app.use(
     credentials: true,
   }),
 )
-app.use(express.json({ limit: '100kb' }))
+app.use(express.json({ limit: '2mb' }))
 
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'aksara-server',
+    database: 'mongodb',
+    mongodbConfigured: isMongoConfigured(),
+    mongodbConnected: isMongoConnected(),
     smtpConfigured: Boolean(process.env.SMTP_USER && process.env.SMTP_PASS?.replace(/\s+/g, '')),
     smtpUser: process.env.SMTP_USER || null,
   })
 })
 
-// Endpoint OTP SMTP Gmail (selalu aktif meski tanpa Prisma/DATABASE_URL)
+// Endpoint CRUD Buku (Express + MongoDB via Mongoose)
+app.use('/api/books', booksRoutes)
+
+// Endpoint OTP SMTP Gmail (selalu aktif)
 app.use('/api/otp', otpRoutes)
 
 async function mountOptionalPrismaRoutes() {
@@ -60,8 +68,12 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   res.status(500).json({ error: 'Terjadi kesalahan server.' })
 })
 
+if (isMongoConfigured()) {
+  void connectMongo().catch(() => undefined)
+}
+
 void mountOptionalPrismaRoutes().then(() => {
   app.listen(port, () => {
-    console.log(`Aksara API listening on http://localhost:${port}`)
+    console.log(`Aksara Express API listening on http://localhost:${port}`)
   })
 })
